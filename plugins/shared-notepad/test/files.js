@@ -147,10 +147,30 @@ const cut = (a, b) => { a.links.delete(b.id); b.links.delete(a.id); for (const f
   await A.call('delete', { id: n });
   await until(() => !B.note(n), 'deleted');
   A.sweep(); B.sweep();
-  Date.now = () => now() + 6 * 60000;
+  Date.now = () => now() + 61 * 60000;
   A.sweep(); B.sweep();
   Date.now = now;
   assert.deepStrictEqual([A.here(), B.here()], [[P], [P]], 'only what the duplicate lists');
+
+  // ---- pictures in the text: taken out with it, put back with it; one the page doesn't know of yet stays ----
+  {
+    const y = (await A.call('new', { title: 'In' })).id, b1 = Buffer.from('one'), b2 = Buffer.from('two');
+    const f1 = { sha: sha(b1), name: 'one.png', size: 3 }, m1 = `![one.png](td-file:${f1.sha.slice(0, 16)})`;
+    assert.strictEqual((await A.add(y, b1, 'one.png')).added, f1.sha);
+    await A.call('save', { id: y, text: `a ${m1} b` });
+    await until(() => B.note(y)?.snippet === 'a [one.png] b' && B.note(y).files[0].here, 'the marker reads as its name');
+    assert.deepStrictEqual(await A.call('copy', { id: y }).catch((e) => e.message.slice(0, 7)), 'Copying');
+    assert.strictEqual(fs.readFileSync((await B.call('export', { id: y })).file, 'utf8'), 'a [one.png] b');
+    await B.add(y, b2, 'two.png');
+    await until(() => A.note(y).files.length === 2, 'two');
+    await A.call('save', { id: y, text: 'a  b', gone: [f1.sha] });
+    await until(() => B.note(y).files.length === 1, 'out there too');
+    assert.strictEqual(B.note(y).files[0].name, 'two.png', 'the other one stays');
+    await A.call('save', { id: y, text: `a ${m1} b`, back: [f1, { sha: 'x' }], gone: 'junk' });
+    await until(() => B.note(y).files.length === 2 && B.note(y).files.every((f) => f.here), 'back');
+    await A.call('delete', { id: y });
+    await until(() => !B.note(y), 'gone');
+  }
 
   // ---- exports ----
   const e1 = await A.call('export', { id: dup }), e2 = await A.call('export', { id: dup });

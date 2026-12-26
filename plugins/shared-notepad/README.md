@@ -8,7 +8,9 @@
 
 - **The same notes on every computer** that has the plugin. A change shows on the others about a second after you stop typing.
 - **It saves as you type**, and works while the other computers are away. They catch up when they are back.
-- **Pictures and files** in a note: paste them, drop them on it, or use the paper clip.
+- **Pictures in the text**: paste them, drop them where they go, or use the paper clip. They are cut, copied and deleted
+  with the text; a double click shows one large.
+- **Other files** too, listed under the note.
 - **Search** in all your notes, and **find** in the open one.
 - **Copy**, **duplicate** or **export** a note as a `.txt` file.
 - **Undo** after clearing or deleting a note.

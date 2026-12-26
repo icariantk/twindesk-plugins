@@ -3,7 +3,8 @@
 // ops below) and TwinDesk.onState (ctx.state).
 // Each computer keeps every note, and the newest edit wins. A deleted note stays as a small marker, so a computer that was
 // away can't bring it back. The messages are the same since 1.0.0, so every version syncs with every other. Pictures and
-// files (files.js) are listed in a note's `files` since 2.3.0; a note an earlier version wrote doesn't have the list.
+// files (files.js) are listed in a note's `files` since 2.3.0; a note an earlier version wrote doesn't have the list. A picture's place
+// in the text is a marker (files.js, 2.4.0).
 'use strict';
 
 const fs = require('fs');
@@ -123,7 +124,7 @@ exports.activate = (ctx) => {
   const me = () => ({ by: String(ctx.system.id() || ''), byName: String(ctx.system.name() || '') });
   const live = () => Object.values(docs).filter((d) => !d.deleted)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-  const snippet = (t) => t.slice(0, 600).replace(/\s+/g, ' ').trim().slice(0, SNIPPET);
+  const snippet = (t) => Files.readable(t.slice(0, 1200)).slice(0, 600).replace(/\s+/g, ' ').trim().slice(0, SNIPPET);
   const meta = (d) => ({ id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, byName: d.byName, len: d.text.length, snippet: snippet(d.text), files: (d.files || []).map(files.view) });
   // One that isn't allowed to use the plugin here gets nothing from here either.
   const mayHave = (id) => !ctx.peer.allowed || ctx.peer.allowed(id);
@@ -166,7 +167,16 @@ exports.activate = (ctx) => {
     const next = { ...cur };
     if (typeof patch.text === 'string') next.text = patch.text;
     if (patch.title != null) next.title = cleanTitle(patch.title);
-    if (next.text === cur.text && next.title === cur.title) return cur;
+    // Pictures taken out of the text since the page read it, and ones put back (undo, cut and paste). One it doesn't know
+    // of yet, just added on another computer, stays.
+    const back = Files.cleanList(patch.back) || [], gone = Array.isArray(patch.gone) ? patch.gone : [];
+    const had = cur.files || [];
+    const list = had.filter((f) => !gone.includes(f.sha));
+    for (const f of back) if (!list.some((x) => x.sha === f.sha)) list.push(f);
+    if (list.length > Files.MAX_FILES) throw new Error(`A note holds ${Files.MAX_FILES} files at most.`);
+    const moved = list.length !== had.length || list.some((f, i) => f.sha !== had[i].sha);
+    if (moved) next.files = list;
+    if (next.text === cur.text && next.title === cur.title && !moved) return cur;
     return commit({ ...next, ...stamp(cur) });
   }
   // Its files after change(list): the newest edit wins, as with the text.
@@ -268,13 +278,13 @@ exports.activate = (ctx) => {
   ctx.handle('get', (a) => { const d = liveDoc(arg(a).id); return { id: d.id, title: d.title, text: d.text, createdAt: d.createdAt, updatedAt: d.updatedAt, byName: d.byName }; });
   ctx.handle('new', (a) => meta(create(arg(a).title, arg(a).text, arg(a).files)));
   ctx.handle('duplicate', (a) => { const d = liveDoc(arg(a).id); return meta(create(cleanTitle(d.title.slice(0, TITLE_MAX - 7) + ' (copy)'), d.text, d.files)); });
-  ctx.handle('save', (a) => { a = arg(a); return meta(change(a.id, { text: a.text, title: a.title })); });
+  ctx.handle('save', (a) => { a = arg(a); const m = meta(change(a.id, { text: a.text, title: a.title, gone: a.gone, back: a.back })); files.fetch(); return m; });
   ctx.handle('delete', (a) => { remove(arg(a).id); return { ok: true }; });
   ctx.handle('search', (a) => {
     const q = String(arg(a).q == null ? '' : arg(a).q).trim().toLowerCase().slice(0, 200);
     const all = live();
     if (!q) return all.map((d) => d.id);
-    return all.filter((d) => d.title.toLowerCase().includes(q) || d.text.toLowerCase().includes(q)
+    return all.filter((d) => d.title.toLowerCase().includes(q) || Files.readable(d.text).toLowerCase().includes(q)
       || (d.files || []).some((f) => f.name.toLowerCase().includes(q))).map((d) => d.id);
   });
   ctx.handle('prefs', (a) => {
@@ -286,8 +296,9 @@ exports.activate = (ctx) => {
   ctx.handle('copy', async (a) => {
     const d = liveDoc(arg(a).id);
     if (!ctx.clipboard) throw new Error('Copying needs TwinDesk’s clipboard, which isn’t available here. Select the text and copy it.');
-    await ctx.clipboard.write(d.text);
-    return { copied: d.text.length };
+    const text = Files.readable(d.text);
+    await ctx.clipboard.write(text);
+    return { copied: text.length };
   });
   // A copy in the exports folder: the note's text, with a folder of its own when it has files; or one of its files.
   async function show(folder) {
@@ -308,7 +319,7 @@ exports.activate = (ctx) => {
     for (let n = 2; here.length && fs.existsSync(folder); n++) folder = path.join(base, `${safeName(d.title)} (${n})`);
     fs.mkdirSync(folder, { recursive: true });
     const out = path.join(folder, safeName(d.title) + '.txt');
-    fs.writeFileSync(out, d.text, 'utf8');
+    fs.writeFileSync(out, Files.readable(d.text), 'utf8');
     for (const f of here) copyInto(folder, f);
     await show(folder);
     return { file: out, files: here.length, missing: (d.files || []).length - here.length };
@@ -324,11 +335,11 @@ exports.activate = (ctx) => {
     const cur = liveDoc(a.id);
     const f = a.t ? files.done(a) : (Files.cleanList([a.file]) || [])[0]; // a file: one just taken off, back again
     if (!f) throw new Error('That can’t be added.');
-    if ((cur.files || []).some((x) => x.sha === f.sha)) return { ...meta(cur), already: true };
+    if ((cur.files || []).some((x) => x.sha === f.sha)) return { ...meta(cur), added: f.sha, already: true };
     if ((cur.files || []).length >= Files.MAX_FILES) throw new Error(`A note holds ${Files.MAX_FILES} files at most.`);
     const m = meta(setFiles(a.id, (l) => [...l, f]));
     files.fetch();
-    return m;
+    return { ...m, added: f.sha };
   });
   ctx.handle('detach', (a) => meta(setFiles(arg(a).id, (l) => l.filter((f) => f.sha !== arg(a).sha))));
   ctx.handle('saveFile', async (a) => {

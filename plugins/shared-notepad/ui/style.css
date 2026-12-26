@@ -100,14 +100,14 @@ html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:14px/1.
 /* ---- the editor, with its highlight layer behind ---- */
 #edwrap{position:relative;flex:1;min-height:120px;border:1px solid var(--line);border-radius:12px;background:var(--ctl);overflow:hidden;transition:border-color .15s,box-shadow .15s}
 #edwrap:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 18%,transparent)}
-#text,#hl{font:var(--ed-size,14px)/1.6 var(--ed-font,ui-monospace,Consolas,Menlo,monospace);padding:14px 16px;tab-size:4;letter-spacing:normal;word-wrap:break-word;overflow-wrap:break-word}
-#text{position:relative;z-index:1;display:block;width:100%;height:100%;margin:0;resize:none;border:0;outline:none;background:transparent;color:var(--fg);white-space:pre-wrap}
-#text::placeholder{color:var(--mut);opacity:.8}
-#hl{position:absolute;z-index:0;top:0;left:0;overflow:hidden;white-space:pre-wrap;color:transparent;pointer-events:none}
-#edwrap.nowrap #text,#edwrap.nowrap #hl{white-space:pre;overflow-wrap:normal;word-wrap:normal}
+#text{font:var(--ed-size,14px)/1.6 var(--ed-font,ui-monospace,Consolas,Menlo,monospace);height:100%;overflow:auto;padding:14px 16px;tab-size:4;outline:none;color:var(--fg);white-space:pre-wrap;overflow-wrap:break-word;caret-color:var(--fg)}
+#text.blank::before{content:attr(data-hint);position:absolute;padding-right:16px;color:var(--mut);opacity:.8;pointer-events:none}
+#text img{max-width:100%;max-height:460px;vertical-align:bottom;border-radius:8px;margin:3px 0;cursor:default}
+#text img.sel{outline:3px solid var(--acc);outline-offset:-1px}
+#edwrap.nowrap #text{white-space:pre;overflow-wrap:normal}
 #edwrap.sans{--ed-font:system-ui,-apple-system,"Segoe UI",sans-serif}
-#hl mark{color:transparent;background:color-mix(in srgb,var(--warn) 32%,transparent);border-radius:2px}
-#hl mark.cur{background:color-mix(in srgb,var(--acc) 45%,transparent);box-shadow:0 0 0 1px var(--acc)}
+::highlight(hit){background-color:color-mix(in srgb,var(--warn) 34%,transparent)}
+::highlight(hit-now){background-color:var(--acc);color:#fff}
 
 #empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:48px 16px;border:1px dashed var(--line);border-radius:12px}
 #empty .big{width:44px;height:44px;fill:none;stroke:var(--mut);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
@@ -126,9 +126,6 @@ button.file:disabled{cursor:default;border-style:dashed;border-color:var(--line)
 .file .n{font-size:12.5px}
 .file .z{font-size:11px;color:var(--mut)}
 .file .ext{flex:none;min-width:34px;padding:8px 4px;border-radius:6px;background:var(--accSoft);font-size:10px;font-weight:700;text-align:center}
-#files .pic .file{height:84px;padding:0;gap:0;overflow:hidden}
-#files .pic img{height:100%;min-width:60px;max-width:180px;object-fit:cover;display:block}
-#files .pic .w{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #files .x{position:absolute;top:4px;right:4px;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:color-mix(in srgb,var(--card) 88%,transparent);color:var(--fg);font:16px/1 system-ui,sans-serif;cursor:pointer}
 #files .x:hover{background:var(--badFill);color:#fff}
 #main{position:relative}

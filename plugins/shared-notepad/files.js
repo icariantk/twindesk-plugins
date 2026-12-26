@@ -12,7 +12,7 @@ const MAX_FILE = 100 * 1024 * 1024;
 const MAX_FILES = 20; // in a note
 const PIECE = 1024 * 1024; // to and from the page
 const SHA = /^[0-9a-f]{64}$/;
-const KEEP_MS = 5 * 60000; // unlisted this long: deleted
+const KEEP_MS = 60 * 60000; // unlisted this long: deleted
 const UPLOAD_MS = 2 * 60000; // a page that stopped sending
 const QUIET_MS = 40000; // asked for, and nothing comes
 
@@ -23,6 +23,10 @@ function cleanName(n) {
   if (!s) s = 'file';
   return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s) ? '_' + s : s;
 }
+
+// Where a picture is in a note's text: ![name](td-file:<the first 16 of its SHA-256>). The page draws it there.
+const MARK = /!\[([^\]\n]*)\]\(td-file:([0-9a-f]{16})\)/g;
+const readable = (text) => text.replace(MARK, (_, name) => `[${name}]`);
 
 // A note's list, checked whatever it came from; undefined: it doesn't say (a version before files wrote it).
 function cleanList(a) {
@@ -231,4 +235,4 @@ exports.open = (ctx, { list, sharing, mayHave }) => {
     view: (f) => ({ ...f, here: have.has(f.sha), ...(moving.has(f.sha) ? { pc: moving.get(f.sha) } : {}) }),
   };
 };
-Object.assign(exports, { cleanList, cleanName, MAX_FILES, MAX_FILE });
+Object.assign(exports, { readable, cleanList, cleanName, MAX_FILES, MAX_FILE });
