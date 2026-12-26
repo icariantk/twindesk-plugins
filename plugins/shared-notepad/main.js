@@ -2,12 +2,14 @@
 // Notes shared by every computer that has this plugin on. The page (ui/) reaches this file only through TwinDesk.call (the
 // ops below) and TwinDesk.onState (ctx.state).
 // Each computer keeps every note, and the newest edit wins. A deleted note stays as a small marker, so a computer that was
-// away can't bring it back. The messages are the same since 1.0.0, so every version syncs with every other.
+// away can't bring it back. The messages are the same since 1.0.0, so every version syncs with every other. Pictures and
+// files (files.js) are listed in a note's `files` since 2.3.0; a note an earlier version wrote doesn't have the list.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const Files = require('./files.js');
 
 const MAX_JSON = 240 * 1024; // one note must fit in one peer message (256 KB)
 const TITLE_MAX = 80;
@@ -51,22 +53,26 @@ function valid(d) {
     byName: String(d.byName || '').slice(0, 64),
     deleted,
   };
+  const files = deleted ? [] : Files.cleanList(d.files);
+  if (files) v.files = files;
   if (Buffer.byteLength(JSON.stringify(v)) > MAX_JSON) return null;
   return v;
 }
 
-// Is a newer than b? (b missing: yes). Same time: the device id breaks the tie, the same way everywhere.
+// Is a newer than b? (b missing: yes). Same time: the device id breaks the tie, the same way everywhere; the same edit,
+// passed on by an earlier version without its files: the one with them.
 function newer(a, b) {
   if (!b) return true;
   if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt;
-  return String(a.by) > String(b.by);
+  if (String(a.by) !== String(b.by)) return String(a.by) > String(b.by);
+  return !!a.files && !b.files;
 }
 
-function fileName(title) {
+function safeName(title) {
   let n = String(title || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[\s.]+|[\s.]+$/g, '').slice(0, 80);
   if (!n) n = 'note';
   if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(n)) n = '_' + n;
-  return n + '.txt';
+  return n;
 }
 
 exports.activate = (ctx) => {
@@ -118,10 +124,12 @@ exports.activate = (ctx) => {
   const live = () => Object.values(docs).filter((d) => !d.deleted)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   const snippet = (t) => t.slice(0, 600).replace(/\s+/g, ' ').trim().slice(0, SNIPPET);
-  const meta = (d) => ({ id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, byName: d.byName, len: d.text.length, snippet: snippet(d.text) });
+  const meta = (d) => ({ id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, byName: d.byName, len: d.text.length, snippet: snippet(d.text), files: (d.files || []).map(files.view) });
   // One that isn't allowed to use the plugin here gets nothing from here either.
   const mayHave = (id) => !ctx.peer.allowed || ctx.peer.allowed(id);
   const sharing = () => ctx.peer.devices().filter((d) => d.has && mayHave(d.id));
+
+  const files = Files.open(ctx, { list: () => Object.values(docs).flatMap((d) => (d.deleted ? [] : d.files || [])), sharing, mayHave });
 
   function liveDoc(id) {
     const d = typeof id === 'string' ? docs[id] : null;
@@ -145,12 +153,12 @@ exports.activate = (ctx) => {
   }
   function stamp(cur) { return { updatedAt: Math.max(Date.now(), cur ? cur.updatedAt + 1 : 0), ...me() }; }
 
-  function create(title, text) {
+  function create(title, text, list) {
     if (text != null && typeof text !== 'string') throw new Error('A note’s text must be text.');
     const n = live().length + 1;
     let id;
     do { id = crypto.randomBytes(6).toString('hex'); } while (docs[id]);
-    return commit({ id, title: title == null || title === '' ? `Note ${n}` : title, text: text || '', createdAt: Date.now(), deleted: false, ...stamp(null) });
+    return commit({ id, title: title == null || title === '' ? `Note ${n}` : title, text: text || '', createdAt: Date.now(), deleted: false, files: Files.cleanList(list || []), ...stamp(null) });
   }
   function change(id, patch) {
     const cur = liveDoc(id);
@@ -161,24 +169,32 @@ exports.activate = (ctx) => {
     if (next.text === cur.text && next.title === cur.title) return cur;
     return commit({ ...next, ...stamp(cur) });
   }
+  // Its files after change(list): the newest edit wins, as with the text.
+  function setFiles(id, fn) {
+    const cur = liveDoc(id);
+    return commit({ ...cur, files: Files.cleanList(fn(cur.files || [])), ...stamp(cur) });
+  }
   function remove(id) {
     const cur = liveDoc(id);
-    return commit({ ...cur, text: '', deleted: true, ...stamp(cur) });
+    return commit({ ...cur, text: '', files: [], deleted: true, ...stamp(cur) });
   }
 
   // Another computer's note: kept only if it's newer than ours.
   function merge(data) {
     if (stopped) return false;
     const v = valid(data);
-    if (!v || !newer(v, docs[v.id])) return false;
+    const cur = v && docs[v.id];
+    if (!v || !newer(v, cur)) return false;
+    if (!v.files && cur && cur.files) v.files = cur.files; // an earlier version's edit says nothing of them
     docs[v.id] = v;
     persist();
     ctx.refresh();
+    files.fetch();
     return true;
   }
 
   // ---- other computers ----
-  ctx.peer.on('index', () => ({ docs: Object.values(docs).map((d) => ({ id: d.id, updatedAt: d.updatedAt, by: d.by })) }));
+  ctx.peer.on('index', () => ({ docs: Object.values(docs).map((d) => ({ id: d.id, updatedAt: d.updatedAt, by: d.by, files: !!d.files })) }));
   ctx.peer.on('get', (data) => {
     const d = data && typeof data.id === 'string' ? docs[data.id] : null;
     return d || null;
@@ -197,7 +213,7 @@ exports.activate = (ctx) => {
       const r = await ctx.peer.ask(dev.id, 'index', {}, 10000);
       const theirs = new Map();
       for (const x of (r && Array.isArray(r.docs) ? r.docs : [])) {
-        if (x && typeof x.id === 'string' && ID_RE.test(x.id)) theirs.set(x.id, { updatedAt: Number(x.updatedAt) || 0, by: String(x.by || '') });
+        if (x && typeof x.id === 'string' && ID_RE.test(x.id)) theirs.set(x.id, { updatedAt: Number(x.updatedAt) || 0, by: String(x.by || ''), files: x.files === true });
       }
       for (const [id, t] of theirs) {
         if (stopped) return;
@@ -209,6 +225,7 @@ exports.activate = (ctx) => {
         if (!t || newer(d, t)) ctx.peer.send(dev.id, 'put', d);
       }
       synced.add(dev.id);
+      files.fetch();
     } catch (e) {
       if (!/not allowed/.test(e.message)) again(); // the person there said no: not asked again and again
       ctx.log(`Couldn't sync with ${dev.name || ctx.deviceName(dev.id) || dev.id}: ${e.message}`);
@@ -226,6 +243,7 @@ exports.activate = (ctx) => {
     ctx.refresh();
   }
   ctx.peer.onChange(syncAll);
+  ctx.peer.onChange(files.fetch);
   ctx.after(1000, syncAll);
   ctx.every(600000, () => { if (sharing().length) { synced.clear(); syncAll(); } }); // whatever a lost message missed
 
@@ -238,6 +256,7 @@ exports.activate = (ctx) => {
       off: devs.filter((d) => !d.has && COMPUTERS.includes(d.os)).map((d) => d.name).filter(Boolean),
       syncing: syncing.size > 0,
       clipboard: !!ctx.clipboard,
+      files: files.can,
       mac: ctx.system.os === 'mac',
       prefs,
       notes: live().map(meta),
@@ -247,15 +266,16 @@ exports.activate = (ctx) => {
 
   ctx.handle('list', () => live().map(meta));
   ctx.handle('get', (a) => { const d = liveDoc(arg(a).id); return { id: d.id, title: d.title, text: d.text, createdAt: d.createdAt, updatedAt: d.updatedAt, byName: d.byName }; });
-  ctx.handle('new', (a) => meta(create(arg(a).title, arg(a).text)));
-  ctx.handle('duplicate', (a) => { const d = liveDoc(arg(a).id); return meta(create(cleanTitle(d.title.slice(0, TITLE_MAX - 7) + ' (copy)'), d.text)); });
+  ctx.handle('new', (a) => meta(create(arg(a).title, arg(a).text, arg(a).files)));
+  ctx.handle('duplicate', (a) => { const d = liveDoc(arg(a).id); return meta(create(cleanTitle(d.title.slice(0, TITLE_MAX - 7) + ' (copy)'), d.text, d.files)); });
   ctx.handle('save', (a) => { a = arg(a); return meta(change(a.id, { text: a.text, title: a.title })); });
   ctx.handle('delete', (a) => { remove(arg(a).id); return { ok: true }; });
   ctx.handle('search', (a) => {
     const q = String(arg(a).q == null ? '' : arg(a).q).trim().toLowerCase().slice(0, 200);
     const all = live();
     if (!q) return all.map((d) => d.id);
-    return all.filter((d) => d.title.toLowerCase().includes(q) || d.text.toLowerCase().includes(q)).map((d) => d.id);
+    return all.filter((d) => d.title.toLowerCase().includes(q) || d.text.toLowerCase().includes(q)
+      || (d.files || []).some((f) => f.name.toLowerCase().includes(q))).map((d) => d.id);
   });
   ctx.handle('prefs', (a) => {
     prefs = cleanPrefs(arg(a), prefs);
@@ -269,13 +289,55 @@ exports.activate = (ctx) => {
     await ctx.clipboard.write(d.text);
     return { copied: d.text.length };
   });
+  // A copy in the exports folder: the note's text, with a folder of its own when it has files; or one of its files.
+  async function show(folder) {
+    if (ctx.open) try { await ctx.open(folder); } catch (e) { ctx.log(`Couldn't open the exports folder: ${e.message}`); }
+  }
+  function copyInto(folder, f) {
+    const ext = path.extname(f.name);
+    let out;
+    for (let n = 1; !out || fs.existsSync(out); n++) out = path.join(folder, n === 1 ? f.name : `${path.basename(f.name, ext)} (${n})${ext}`);
+    fs.copyFileSync(files.path(f.sha), out);
+    return out;
+  }
   ctx.handle('export', async (a) => {
     const d = liveDoc(arg(a).id);
+    const here = (d.files || []).filter((f) => files.has(f.sha));
+    const base = path.join(dir, 'exports');
+    let folder = here.length ? path.join(base, safeName(d.title)) : base;
+    for (let n = 2; here.length && fs.existsSync(folder); n++) folder = path.join(base, `${safeName(d.title)} (${n})`);
+    fs.mkdirSync(folder, { recursive: true });
+    const out = path.join(folder, safeName(d.title) + '.txt');
+    fs.writeFileSync(out, d.text, 'utf8');
+    for (const f of here) copyInto(folder, f);
+    await show(folder);
+    return { file: out, files: here.length, missing: (d.files || []).length - here.length };
+  });
+
+  // ---- pictures and files ----
+  ctx.handle('up', (a) => files.up(arg(a)));
+  ctx.handle('part', (a) => files.part(arg(a)));
+  ctx.handle('cancel', (a) => files.cancel(arg(a)));
+  ctx.handle('read', (a) => files.read(arg(a)));
+  ctx.handle('attach', (a) => {
+    a = arg(a);
+    const cur = liveDoc(a.id);
+    const f = a.t ? files.done(a) : (Files.cleanList([a.file]) || [])[0]; // a file: one just taken off, back again
+    if (!f) throw new Error('That can’t be added.');
+    if ((cur.files || []).some((x) => x.sha === f.sha)) return { ...meta(cur), already: true };
+    if ((cur.files || []).length >= Files.MAX_FILES) throw new Error(`A note holds ${Files.MAX_FILES} files at most.`);
+    const m = meta(setFiles(a.id, (l) => [...l, f]));
+    files.fetch();
+    return m;
+  });
+  ctx.handle('detach', (a) => meta(setFiles(arg(a).id, (l) => l.filter((f) => f.sha !== arg(a).sha))));
+  ctx.handle('saveFile', async (a) => {
+    const f = (liveDoc(arg(a).id).files || []).find((x) => x.sha === arg(a).sha);
+    if (!f || !files.has(f.sha)) throw new Error('That file isn’t on this computer yet.');
     const folder = path.join(dir, 'exports');
     fs.mkdirSync(folder, { recursive: true });
-    const out = path.join(folder, fileName(d.title));
-    fs.writeFileSync(out, d.text, 'utf8');
-    if (ctx.open) try { await ctx.open(folder); } catch (e) { ctx.log(`Couldn't open the exports folder: ${e.message}`); }
+    const out = copyInto(folder, f);
+    await show(folder);
     return { file: out };
   });
 };

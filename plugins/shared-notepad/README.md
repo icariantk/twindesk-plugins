@@ -8,6 +8,7 @@
 
 - **The same notes on every computer** that has the plugin. A change shows on the others about a second after you stop typing.
 - **It saves as you type**, and works while the other computers are away. They catch up when they are back.
+- **Pictures and files** in a note: paste them, drop them on it, or use the paper clip.
 - **Search** in all your notes, and **find** in the open one.
 - **Copy**, **duplicate** or **export** a note as a `.txt` file.
 - **Undo** after clearing or deleting a note.
@@ -24,7 +25,7 @@ In TwinDesk 3.4 or later: Plugins › Browse, then Install. Restart TwinDesk to 
 
 ## Where your notes are
 
-In a file on each of your computers. They go from one to another through TwinDesk's own connection, and nowhere else. The file
+In a file on each of your computers, with the pictures and files next to it. They go from one to another through TwinDesk's own connection, and nowhere else. The file
 isn't encrypted, so it's no place for passwords.
 
 Every computer connected to yours that has the plugin gets all the notes. To keep one out, choose *Not allowed* for it in the
@@ -32,8 +33,10 @@ plugin's rows in the Plugins window, on each of your other computers. Notes it a
 
 ## Limits
 
-- Plain text only, up to about 240 KB a note.
-- If two computers change the same note at the same time, the last change wins.
+- Text without formatting, up to about 240 KB a note.
+- 20 pictures or files in a note, 100 MB each. They need a TwinDesk whose plugins can send files to each other, on both
+  computers. Without it, the text is still shared.
+- If two computers change the same note at the same time, the last change wins, for its text and for its list of files.
 - Phones don't run plugins, so the notes aren't on them.
 - Removing the plugin deletes the notes on that computer. The others keep theirs.
 

@@ -12,6 +12,7 @@
 
   let notes = [], cur = null, me = '';
   let dirty = false, titleDirty = false, saving = false, again = false, failed = false;
+  let canAdd = false;
   let timer = null, opening = null, lastId = null, pendingAsk = null, clip = true;
   let prefs = { font: 'mono', size: 14, wrap: true, sort: 'edited' }, prefsPending = 0;
   let query = '', matches = null, searchTimer = null, searchSeq = 0;
@@ -87,7 +88,7 @@
     noMatch.hidden = !(matches && !a.length && notes.length);
     if (!noMatch.hidden) noMatch.textContent = 'No notes match “' + query.trim() + '”.';
     const key = JSON.stringify([cur && cur.id, q, Math.floor(Date.now() / 30000), [...flash],
-      a.map((n) => [n.id, n.title, n.snippet, n.updatedAt, n.byName])]);
+      a.map((n) => [n.id, n.title, n.snippet, n.updatedAt, n.byName, (n.files || []).length])]);
     if (key === listKey) return;
     listKey = key;
     const focused = document.activeElement && document.activeElement.classList.contains('item') ? document.activeElement.dataset.id : null;
@@ -101,9 +102,10 @@
       if (cur && cur.id === n.id) b.setAttribute('aria-current', 'true');
       const t = document.createElement('span'); t.className = 't'; withMarks(t, n.title, q);
       const s = document.createElement('span'); s.className = 's' + (n.snippet ? '' : ' none');
-      withMarks(s, n.snippet || 'Empty note', n.snippet ? q : '');
+      withMarks(s, n.snippet || ((n.files || []).length ? n.files[0].name : 'Empty note'), n.snippet ? q : '');
       const m = document.createElement('span'); m.className = 'm';
-      m.textContent = ago(n.updatedAt) + (n.byName ? ' · ' + n.byName : '');
+      const nFiles = (n.files || []).length;
+      m.textContent = ago(n.updatedAt) + (n.byName ? ' · ' + n.byName : '') + (nFiles ? ' · ' + plural(nFiles, 'file', 'files') : '');
       b.append(t, s, m);
       b.title = n.title;
       b.addEventListener('click', () => openNote(n.id));
@@ -149,7 +151,7 @@
     const has = !!cur;
     bar.hidden = !has; edwrap.hidden = !has; empty.hidden = has || notes.length > 0;
     if (!has) { hideAsk(); closeFind(false); }
-    renderList(); renderMeta(); renderStats();
+    renderList(); renderMeta(); renderStats(); renderFiles();
   }
 
   // ---- view choices (kept per computer by the plugin) ----
@@ -251,6 +253,8 @@
     seen = new Map(next.map((n) => [n.id, n.updatedAt]));
     notes = next;
     clip = s.clipboard !== false;
+    canAdd = s.files === true;
+    $('attach').hidden = !canAdd;
     if (s.prefs && !prefsPending) { prefs = Object.assign({}, prefs, s.prefs); applyPrefs(); }
     renderSync(s);
     if (query.trim()) scheduleSearch();
@@ -454,9 +458,9 @@
   $('askNo').addEventListener('click', () => { hideAsk(); ta.focus(); });
   ask.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); hideAsk(); ta.focus(); } });
 
-  async function bringBack(title, text) {
+  async function bringBack(title, text, files) {
     try {
-      const d = await call('new', { title: title, text: text });
+      const d = await call('new', { title: title, text: text, files: files || [] });
       if (!notes.some((n) => n.id === d.id)) notes.push(d);
       await openNote(d.id);
       say('Brought back “' + d.title + '”', 'good');
@@ -502,7 +506,10 @@
   $('export').addEventListener('click', async () => {
     if (!cur) return;
     await saveNow();
-    try { const r = await call('export', { id: cur.id }); say('Exported to ' + r.file, 'good'); }
+    try {
+      const r = await call('export', { id: cur.id });
+      say('Exported to ' + r.file + (r.missing ? ' (' + plural(r.missing, 'file isn’t', 'files aren’t') + ' here yet)' : ''), 'good');
+    }
     catch (e) { say(msg(e), 'bad'); }
   });
   $('wrap').addEventListener('click', () => setPref({ wrap: !prefs.wrap }));
@@ -526,7 +533,7 @@
     if (!cur) return;
     const id = cur.id;
     askFirst('Delete “' + (titleIn.value || 'Untitled') + '” from every computer?', 'Delete', async () => {
-      const title = titleIn.value || 'Untitled', old = ta.value;
+      const title = titleIn.value || 'Untitled', old = ta.value, had = filesOf(id);
       try {
         clearTimeout(timer);
         await call('delete', { id: id });
@@ -535,10 +542,176 @@
         const next = shown()[0] || notes[0];
         if (next) await openNote(next.id);
         render();
-        showToast('Deleted “' + title + '” from every computer.', () => bringBack(title, old));
+        showToast('Deleted “' + title + '” from every computer.', () => bringBack(title, old, had));
       } catch (e) { say(msg(e), 'bad'); }
     });
   });
+
+  // ---- pictures and files ----
+  const filesEl = $('files'), viewer = $('viewer'), dropEl = $('dropHere');
+  const PICTURE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif' };
+  const SHOW_MAX = 12 * 1024 * 1024; // a bigger picture is drawn as a file
+  const urls = new Map(); // sha -> a promise of its blob: address, for the open note
+  const adding = []; // {id, name, pc}: on their way in from this page
+  let filesKey = '', viewing = null, dragging = 0;
+
+  const typeOf = (name) => PICTURE[(/\.([a-z0-9]+)$/i.exec(name) || [])[1]?.toLowerCase()] || '';
+  const isPicture = (f) => !!typeOf(f.name) && f.size <= SHOW_MAX;
+  const bytes = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
+  function filesOf(id) { const n = notes.find((x) => x.id === id); return ((n && n.files) || []).map((f) => ({ sha: f.sha, name: f.name, size: f.size })); }
+
+  function address(f) {
+    if (!urls.has(f.sha)) {
+      const p = (async () => {
+        const parts = [];
+        let at = 0, r;
+        do { r = await call('read', { sha: f.sha, at: at }); parts.push(r.b); at += r.b.length; } while (r.more && r.b.length);
+        return URL.createObjectURL(new Blob(parts, { type: typeOf(f.name) }));
+      })();
+      urls.set(f.sha, p);
+      p.catch(() => urls.delete(f.sha));
+    }
+    return urls.get(f.sha);
+  }
+  function forget(keep) {
+    for (const [sha, p] of urls) if (!keep.has(sha)) { urls.delete(sha); p.then((u) => URL.revokeObjectURL(u), () => {}); }
+  }
+
+  function cross(label, fn) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'x'; b.textContent = '×'; b.title = label; b.setAttribute('aria-label', label);
+    b.addEventListener('click', fn);
+    return b;
+  }
+  function renderFiles() {
+    const n = cur && notes.find((x) => x.id === cur.id);
+    const list = (n && n.files) || [];
+    const mine = cur ? adding.filter((a) => a.id === cur.id) : [];
+    const key = JSON.stringify([cur && cur.id, list, mine, canAdd]);
+    if (key === filesKey) return;
+    filesKey = key;
+    forget(new Set(list.map((f) => f.sha)));
+    const focused = filesEl.contains(document.activeElement) ? document.activeElement.closest('li').dataset.sha : '';
+    const els = list.map((f) => {
+      const li = document.createElement('li'); li.dataset.sha = f.sha;
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'file'; b.disabled = !f.here;
+      const name = document.createElement('span'); name.className = 'n'; name.textContent = f.name;
+      const sub = document.createElement('span'); sub.className = 'z';
+      sub.textContent = f.here ? bytes(f.size) : f.pc != null ? 'Coming… ' + f.pc + '%' : 'Not here yet';
+      b.title = f.name + (f.here ? '' : ': it comes when a computer that has it is connected');
+      if (f.here && isPicture(f)) {
+        li.className = 'pic';
+        const img = document.createElement('img'); img.alt = '';
+        address(f).then((u) => { img.src = u; }, () => { li.className = ''; });
+        img.addEventListener('error', () => { li.className = ''; img.remove(); });
+        b.append(img);
+        b.addEventListener('click', () => view(f));
+      } else {
+        const ext = document.createElement('span'); ext.className = 'ext'; ext.textContent = ((/\.([a-z0-9]{1,5})$/i.exec(f.name) || [])[1] || 'file').toUpperCase();
+        b.append(ext);
+        b.addEventListener('click', () => saveCopy(f));
+        if (f.here) b.title = f.name + ': save a copy';
+      }
+      const words = document.createElement('span'); words.className = 'w'; words.append(name, sub);
+      b.append(words);
+      li.append(b, cross('Remove ' + f.name, () => removeFile(f)));
+      return li;
+    }).concat(mine.map((a) => {
+      const li = document.createElement('li');
+      const d = document.createElement('div'); d.className = 'file';
+      const w = document.createElement('span'); w.className = 'w';
+      const name = document.createElement('span'); name.className = 'n'; name.textContent = a.name;
+      const sub = document.createElement('span'); sub.className = 'z'; sub.textContent = 'Adding… ' + a.pc + '%';
+      w.append(name, sub); d.append(w); li.append(d);
+      return li;
+    }));
+    filesEl.replaceChildren(...els);
+    filesEl.hidden = !els.length;
+    if (focused) { const li = els.find((x) => x.dataset.sha === focused); const b = li && li.querySelector('.file:not(:disabled)'); if (b) b.focus(); }
+  }
+
+  const took = (m) => { notes.forEach((n) => { if (n.id === m.id) Object.assign(n, m); }); if (seen) seen.set(m.id, m.updatedAt); if (cur && cur.id === m.id) { cur.updatedAt = m.updatedAt; cur.byName = m.byName; } };
+
+  let queue = Promise.resolve();
+  function addFiles(list) {
+    const files = [...list];
+    if (!files.length || !cur) return;
+    if (!canAdd) { say('Pictures and files need a newer TwinDesk on this computer.', 'bad'); return; }
+    const id = cur.id;
+    queue = queue.then(async () => { for (const f of files) await addOne(id, f); });
+  }
+  async function addOne(id, file) {
+    const two = (n) => String(n).padStart(2, '0'), d = new Date();
+    const name = file.name && file.name !== 'image.png' ? file.name
+      : 'Picture ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + '.' + two(d.getMinutes()) + '.' + two(d.getSeconds()) + '.png';
+    const a = { id: id, name: name, pc: 0 };
+    let t = null;
+    adding.push(a); renderFiles();
+    try {
+      const u = await call('up', { name: name, size: file.size });
+      t = u.t;
+      for (let at = 0; at < file.size; at += u.piece) {
+        const b = new Uint8Array(await file.slice(at, at + u.piece).arrayBuffer());
+        await call('part', { t: t, at: at, b: b });
+        a.pc = Math.floor(Math.min(file.size, at + u.piece) / file.size * 100); renderFiles();
+      }
+      await saveNow();
+      const m = await call('attach', { id: id, t: t });
+      t = null;
+      took(m);
+      say(m.already ? '“' + name + '” is in this note already' : 'Added “' + name + '”', 'good');
+    } catch (e) {
+      if (t) call('cancel', { t: t }).catch(() => {});
+      say('“' + name + '” wasn’t added: ' + (e && e.name === 'NotReadableError' || e && e.name === 'NotFoundError' ? 'it can’t be read (a folder?)' : msg(e)), 'bad');
+    } finally {
+      adding.splice(adding.indexOf(a), 1);
+      render();
+    }
+  }
+  async function removeFile(f) {
+    if (!cur) return;
+    const id = cur.id;
+    try {
+      took(await call('detach', { id: id, sha: f.sha }));
+      render();
+      showToast('Removed “' + f.name + '” on every computer.', async () => {
+        try { took(await call('attach', { id: id, file: { sha: f.sha, name: f.name, size: f.size } })); render(); say('Brought back “' + f.name + '”', 'good'); }
+        catch (e) { say(msg(e), 'bad'); }
+      });
+    } catch (e) { say(msg(e), 'bad'); }
+  }
+  async function saveCopy(f) {
+    if (!cur) return;
+    try { const r = await call('saveFile', { id: cur.id, sha: f.sha }); say('Saved to ' + r.file, 'good'); } catch (e) { say(msg(e), 'bad'); }
+  }
+  async function view(f) {
+    try {
+      $('viewImg').src = await address(f);
+      $('viewImg').alt = f.name; $('viewName').textContent = f.name;
+      viewing = f;
+      viewer.showModal();
+    } catch (e) { say(msg(e), 'bad'); }
+  }
+  $('viewClose').addEventListener('click', () => viewer.close());
+  $('viewSave').addEventListener('click', () => { const f = viewing; viewer.close(); if (f) saveCopy(f); });
+  viewer.addEventListener('click', (e) => { if (e.target === viewer) viewer.close(); });
+  viewer.addEventListener('close', () => { viewing = null; $('viewImg').removeAttribute('src'); });
+
+  $('attach').addEventListener('click', () => $('pick').click());
+  $('pick').addEventListener('change', () => { addFiles($('pick').files); $('pick').value = ''; });
+  // Text that comes with a picture of itself (from a spreadsheet, say) is pasted as text.
+  document.addEventListener('paste', (e) => {
+    const d = e.clipboardData;
+    if (!d || !d.files.length || !cur || viewer.open || (d.getData('text/plain') && [...d.files].every((f) => f.type.startsWith('image/')))) return;
+    e.preventDefault();
+    addFiles(d.files);
+  });
+  const withFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  const endDrag = () => { dragging = 0; dropEl.hidden = true; };
+  document.addEventListener('dragenter', (e) => { if (withFiles(e)) { dragging++; dropEl.hidden = !cur || !canAdd; } });
+  document.addEventListener('dragleave', (e) => { if (withFiles(e) && --dragging <= 0) endDrag(); });
+  document.addEventListener('dragover', (e) => { if (withFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = cur && canAdd ? 'copy' : 'none'; } });
+  document.addEventListener('drop', (e) => { if (!withFiles(e)) return; e.preventDefault(); endDrag(); addFiles(e.dataTransfer.files); });
 
   // ---- keys anywhere on the page ----
   document.addEventListener('keydown', (e) => {
