@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const Files = require('./files.js');
+const Theme = require('./theme.js');
 
 const MAX_JSON = 240 * 1024; // one note must fit in one peer message (256 KB)
 const TITLE_MAX = 80;
@@ -150,6 +151,7 @@ exports.activate = (ctx) => {
     persist();
     broadcast(v);
     ctx.refresh();
+    tellPlugins();
     return v;
   }
   function stamp(cur) { return { updatedAt: Math.max(Date.now(), cur ? cur.updatedAt + 1 : 0), ...me() }; }
@@ -200,6 +202,7 @@ exports.activate = (ctx) => {
     persist();
     ctx.refresh();
     files.fetch();
+    tellPlugins();
     return true;
   }
 
@@ -257,6 +260,29 @@ exports.activate = (ctx) => {
   ctx.after(1000, syncAll);
   ctx.every(600000, () => { if (sharing().length) { synced.clear(); syncAll(); } }); // whatever a lost message missed
 
+  // ---- other plugins on this computer: Notchie's Note page shows these notes and writes in them ----
+  const NAME = Symbol.for('twindesk.shared-notepad'), heard = new Set();
+  // (a copy: one that stops listening and starts again while it is told would be told for ever)
+  const tellPlugins = () => { for (const fn of [...heard]) { try { fn(); } catch (e) { ctx.log(`A plugin that uses the notes: ${e.message}`); } } };
+  // They get a picture as its name in brackets, and it's a picture again in what they write. One whose name they took out stays with the note.
+  // A note named by its first line goes on being named by it.
+  const lineOf = (t) => t.trim().split('\n')[0].slice(0, 60);
+  const write = (id, text) => {
+    const cur = liveDoc(id), was = lineOf(Files.readable(cur.text)), now = lineOf(String(text));
+    text = Files.restore(String(text), cur.text);
+    change(id, was && now && cur.title === cleanTitle(was) ? { text, title: now } : { text });
+  };
+  const bridge = {
+    v: 1,
+    list: () => live().map((d) => ({ id: d.id, title: d.title, text: Files.readable(d.text), updatedAt: d.updatedAt })),
+    create: (title, text) => create(title, text).id,
+    change: write,
+    remove: (id) => { remove(id); },
+    on: (fn) => { heard.add(fn); return () => heard.delete(fn); },
+  };
+  globalThis[NAME] = bridge;
+  ctx.onStop(() => { if (globalThis[NAME] === bridge) delete globalThis[NAME]; tellPlugins(); heard.clear(); });
+
   // ---- the page: its state and its ops ----
   ctx.state(() => {
     const devs = ctx.peer.devices();
@@ -274,6 +300,7 @@ exports.activate = (ctx) => {
   });
   const arg = (a) => (a && typeof a === 'object' ? a : {});
 
+  ctx.handle('theme', () => Theme.of(ctx.log));
   ctx.handle('list', () => live().map(meta));
   ctx.handle('get', (a) => { const d = liveDoc(arg(a).id); return { id: d.id, title: d.title, text: d.text, createdAt: d.createdAt, updatedAt: d.updatedAt, byName: d.byName }; });
   ctx.handle('new', (a) => meta(create(arg(a).title, arg(a).text, arg(a).files)));

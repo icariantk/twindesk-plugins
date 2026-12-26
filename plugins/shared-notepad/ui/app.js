@@ -817,6 +817,24 @@
   window.addEventListener('pagehide', () => { saveNow(); });
   setInterval(() => { renderList(); renderMeta(); }, 30000); // "2 min ago" stays true
 
+  // TwinDesk's own colours, and its background under this page. The system's light or dark, or TwinDesk's style: whichever it has now.
+  async function theme() {
+    let d = null;
+    try { d = await TwinDesk.call('theme'); } catch (_) { /* its own, then */ }
+    if (!d || !d.vars || !d.vars['--text']) return;
+    const r = document.documentElement, v = d.vars;
+    const to = { '--fg': v['--text'], '--mut': v['--muted'], '--line': v['--line'], '--card': d.card, '--ctl': v['--control'], '--acc': v['--accent'], '--bad': v['--bad'], '--good': v['--good'], '--warn': v['--warn'] };
+    for (const [k, x] of Object.entries(to)) if (x) r.style.setProperty(k, x);
+    r.style.colorScheme = d.dark ? 'dark' : 'light';
+    for (const [k, x] of Object.entries(d.as || {})) for (const [p, y] of Object.entries(x)) if (y) r.style.setProperty('--' + k + '-' + p, y); // a card, a button and a field as they come out there
+    if (d.font) document.body.style.fontFamily = d.font;
+    r.classList.add('dressed');
+  }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { setTimeout(theme, 300); });
+  window.addEventListener('focus', theme);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) theme(); });
+
   applyPrefs();
+  theme();
   TwinDesk.onState((s) => { onState(s); });
 })();

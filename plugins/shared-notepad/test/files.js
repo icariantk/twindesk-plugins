@@ -172,6 +172,28 @@ const cut = (a, b) => { a.links.delete(b.id); b.links.delete(a.id); for (const f
     await until(() => !B.note(y), 'gone');
   }
 
+  // ---- Notchie, on the same computer: it sees a picture's name in brackets, and what it writes keeps the picture's place ----
+  {
+    const N = computer('n'), notes = globalThis[Symbol.for('twindesk.shared-notepad')];
+    const y = (await N.call('new', { title: 'one.png' })).id, b1 = Buffer.from('one'), b2 = Buffer.from('two');
+    const m = (b, n) => `![${n}](td-file:${sha(b).slice(0, 16)})`, m1 = m(b1, 'one.png'), m2 = m(b2, 'one.png');
+    await N.add(y, b1, 'one.png'); await N.add(y, b2, 'one.png');
+    const seen = () => notes.list().find((d) => d.id === y), kept = async () => (await N.call('get', { id: y })).text;
+    const set = (text) => N.call('save', { id: y, text });
+    await set(`${m1}\nmilk [ ] [one.png] ${m2}`);
+    assert.strictEqual(seen().text, '[one.png]\nmilk [ ] [one.png] [one.png]');
+    notes.change(y, '[one.png]\nbread, milk [x] [one.png] [one.png]!');
+    assert.strictEqual(await kept(), `${m1}\nbread, milk [x] [one.png] ${m2}!`, 'each in its place, and typed brackets stay');
+    assert.strictEqual(seen().text, '[one.png]\nbread, milk [x] [one.png] [one.png]!', 'it reads back what it wrote');
+    await set(`a ${m1} b ${m2}`); notes.change(y, 'a [one.png] b');
+    assert.strictEqual(await kept(), `a ${m1} b`); assert.strictEqual(N.note(y).files.length, 2, 'a picture is never lost there');
+    notes.change(y, `a ${m1} b [one.png] $& [two.png]`);
+    assert.strictEqual(await kept(), `a ${m1} b ${m1} $& [two.png]`);
+    await set(`${m1} trip`); await N.call('save', { id: y, title: '[one.png] trip' }); notes.change(y, '[one.png] trip to the sea\nmore');
+    assert.strictEqual(seen().title, '[one.png] trip to the sea', 'named by its first line, as read');
+    N.stop();
+  }
+
   // ---- exports ----
   const e1 = await A.call('export', { id: dup }), e2 = await A.call('export', { id: dup });
   assert.deepStrictEqual(fs.readdirSync(path.dirname(e1.file)).sort(), ['Trip (copy).txt', 'beach.png']);

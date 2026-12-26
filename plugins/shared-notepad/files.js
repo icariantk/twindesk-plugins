@@ -27,6 +27,19 @@ function cleanName(n) {
 // Where a picture is in a note's text: ![name](td-file:<the first 16 of its SHA-256>). The page draws it there.
 const MARK = /!\[([^\]\n]*)\]\(td-file:([0-9a-f]{16})\)/g;
 const readable = (text) => text.replace(MARK, (_, name) => `[${name}]`);
+// readable()'s way back, for a text changed since by something that saw only the names: `was` is the note's text with its
+// markers. The same words in brackets that a person typed stay theirs, as long as none was added or taken out.
+const EITHER = /!\[[^\]\n]*\]\(td-file:[0-9a-f]{16}\)|\[([^\]\n]*)\]/g;
+function restore(text, was) {
+  const seen = new Map(), count = new Map(); // name -> its markers, and null for brackets that are only text
+  for (const [all, plain] of was.matchAll(EITHER)) {
+    const name = plain == null ? all.slice(2, all.indexOf(']')) : plain;
+    seen.set(name, [...(seen.get(name) || []), plain == null ? all : null]);
+  }
+  for (const [, name] of text.matchAll(EITHER)) if (name != null) count.set(name, (count.get(name) || 0) + 1);
+  for (const [name, l] of seen) if (count.get(name) !== l.length) seen.set(name, l.filter(Boolean));
+  return text.replace(EITHER, (all, name) => (name != null && seen.has(name) && seen.get(name).shift()) || all);
+}
 
 // A note's list, checked whatever it came from; undefined: it doesn't say (a version before files wrote it).
 function cleanList(a) {
@@ -235,4 +248,4 @@ exports.open = (ctx, { list, sharing, mayHave }) => {
     view: (f) => ({ ...f, here: have.has(f.sha), ...(moving.has(f.sha) ? { pc: moving.get(f.sha) } : {}) }),
   };
 };
-Object.assign(exports, { readable, cleanList, cleanName, MAX_FILES, MAX_FILE });
+Object.assign(exports, { readable, restore, cleanList, cleanName, MAX_FILES, MAX_FILE });

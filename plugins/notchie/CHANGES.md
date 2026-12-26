@@ -1,3 +1,3 @@
-- Fixed: after Windows restarted its taskbar, the widget went behind it again when Start opened. It now attaches to the new taskbar, and tries again if that one is still starting.
-- Fixed: notifications that came while Notchie was open, or while an app was in full screen, were never shown. They now show afterwards, the newest six.
-- The Notifications page says more clearly when your phone’s notifications don’t show on this computer, and its button looks right.
+- Fixed: with Shared notepad, writing in the Note page, or a note changed on another computer while it was open, froze TwinDesk.
+- Fixed: a new shared note could show twice.
+- Fixed: a shared note that was only open didn’t take what another computer wrote in it, and could write the old text over it.
